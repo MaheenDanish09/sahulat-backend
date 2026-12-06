@@ -1,7 +1,7 @@
 import crypto from 'crypto';
 import { store } from '../db/store.js';
 import { asPlainString } from '../middleware/auth.js';
-import { dispatchNotification, getIO } from '../socket/index.js';
+import { dispatchNotification, publishEvent } from '../events.js';
 
 /**
  * GET /api/wallet
@@ -184,16 +184,21 @@ export async function payBookingWithWallet(req, res) {
       trackingNumber: booking.trackingNumber,
     });
 
-    const io = getIO();
-    if (io) {
-      io.to(`user:${customerId}`).emit('wallet:payment_completed', {
+    await publishEvent({
+      event: 'wallet:payment_completed',
+      data: {
         booking: updatedBooking,
         transaction,
         walletBalance: debitedUser.walletBalance,
-      });
-      io.to(`user:${customerId}`).emit('booking:status_updated', updatedBooking);
-      io.to('role:Admin').emit('booking:status_updated', updatedBooking);
-    }
+      },
+      userIds: [customerId],
+    });
+    await publishEvent({
+      event: 'booking:status_updated',
+      data: updatedBooking,
+      userIds: [customerId],
+      roles: ['Admin'],
+    });
 
     res.status(201).json({
       idempotentReplay: false,

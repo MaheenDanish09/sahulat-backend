@@ -4,7 +4,7 @@ import {
 } from '../config/cloudinary.js';
 import { store } from '../db/store.js';
 import { asPlainString } from '../middleware/auth.js';
-import { dispatchNotification, getIO } from '../socket/index.js';
+import { dispatchNotification, publishEvent } from '../events.js';
 
 /**
  * GET /api/providers
@@ -159,10 +159,11 @@ export async function applyOrUpdateProvider(req, res) {
       });
     }
 
-    const io = getIO();
-    if (io) {
-      io.to('role:Admin').emit('provider:application_submitted', profile);
-    }
+    await publishEvent({
+      event: 'provider:application_submitted',
+      data: profile,
+      roles: ['Admin'],
+    });
 
     res.status(201).json({ profile });
   } catch (err) {
@@ -247,14 +248,12 @@ export async function adminReviewProvider(req, res) {
           : `Application rejected: ${rejectionReason}`,
     });
 
-    const io = getIO();
-    if (io) {
-      io.to(`user:${String(providerUserId)}`).emit(
-        'provider:verification_updated',
-        updated
-      );
-      io.to('role:Admin').emit('provider:verification_updated', updated);
-    }
+    await publishEvent({
+      event: 'provider:verification_updated',
+      data: updated,
+      userIds: [providerUserId],
+      roles: ['Admin'],
+    });
 
     res.json({ profile: updated });
   } catch {

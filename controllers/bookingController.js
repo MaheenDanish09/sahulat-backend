@@ -1,12 +1,12 @@
 import { store } from '../db/store.js';
 import { asPlainString } from '../middleware/auth.js';
-import { dispatchNotification, getIO } from '../socket/index.js';
+import { dispatchNotification, publishEvent } from '../events.js';
 import { validateStatusTransition } from '../utils/bookingWorkflow.js';
 
 /**
  * POST /api/bookings
  * Creates a booking with SH-2026-XXXX tracking number and initial status history.
- * Broadcasts real-time new-job alerts to Providers via Socket.IO and saves DB notifications.
+ * Publishes new-job alerts to Providers and saves DB notifications.
  */
 export async function createBooking(req, res) {
   try {
@@ -90,9 +90,7 @@ export async function createBooking(req, res) {
       paidAt: null,
     });
 
-    const io = getIO();
-
-    // Real-time job alert to assigned provider or all providers
+    // Alert the assigned provider or all providers.
     if (providerUserId) {
       await dispatchNotification({
         recipientId: providerUserId,
@@ -102,9 +100,11 @@ export async function createBooking(req, res) {
         bookingId: booking._id,
         trackingNumber,
       });
-      if (io) {
-        io.to(`user:${String(providerUserId)}`).emit('job:new', booking);
-      }
+      await publishEvent({
+        event: 'job:new',
+        data: booking,
+        userIds: [providerUserId],
+      });
     } else {
       const allProviders = await store.findUsersByRole('Provider');
       for (const prov of allProviders) {
@@ -119,14 +119,10 @@ export async function createBooking(req, res) {
           });
         }
       }
-      if (io) {
-        io.to('role:Provider').emit('job:new', booking);
-      }
+      await publishEvent({ event: 'job:new', data: booking, roles: ['Provider'] });
     }
 
-    if (io) {
-      io.to('role:Admin').emit('booking:created', booking);
-    }
+    await publishEvent({ event: 'booking:created', data: booking, roles: ['Admin'] });
 
     res.status(201).json({ booking });
   } catch (err) {
@@ -285,7 +281,7 @@ export async function getBookingById(req, res) {
 /**
  * PATCH /api/bookings/:id/status
  * Enforces strict immutable workflow transitions, appends statusHistory log,
- * emits live Socket.IO updates, and stores persistent notifications.
+ * publishes live updates, and stores persistent notifications.
  */
 export async function updateBookingStatus(req, res) {
   try {
@@ -396,15 +392,12 @@ export async function updateBookingStatus(req, res) {
       });
     }
 
-    const io = getIO();
-    if (io) {
-      io.to(`user:${customerId}`).emit('booking:status_updated', updated);
-      if (targetProviderUserId) {
-        io.to(`user:${targetProviderUserId}`).emit('booking:status_updated', updated);
-      }
-      io.to(`booking:${updated._id}`).emit('booking:status_updated', updated);
-      io.to('role:Admin').emit('booking:status_updated', updated);
-    }
+    await publishEvent({
+      event: 'booking:status_updated',
+      data: updated,
+      userIds: [customerId, targetProviderUserId].filter(Boolean),
+      roles: ['Admin'],
+    });
 
     res.json({ booking: updated });
   } catch {
